@@ -6,9 +6,7 @@
 
 </div>
 
-VoxyWatch is a self-hosted operations platform for call evidence, CDRs, statistics,
-incidents, reports and permitted media analysis. It observes your network; it never
-configures or controls your SBC. AI is optional, not a requirement to get started.
+VoxyWatch is self-hosted observability for call evidence, CDRs, statistics, incidents, reports and permitted media analysis. It never configures or controls your SBC; AI is optional.
 
 ## Start here — your first installation
 
@@ -49,6 +47,18 @@ Configure **Settings → Capture Sources** and your sender/mirror, then verify a
 AI, MCP, recording and transcription need appropriate administrator configuration
 and permission to process the selected data. Review privacy before enabling external providers.
 Updates are administrator-initiated and verify signed releases.
+
+## Local media control commands / Comandos de control local de medios
+
+**EN:** `sudo voxywatch cluster local prepare|activate|status|abort` send administrator requests to the local portal ([CLI](CLI_REFERENCE.md#cluster-local)). Without a media controller it answers "unavailable"; `reconciling`/`unknown` is not activation. No automatic retry or abort.
+
+**ES:** Los mismos comandos envían solicitudes administrativas al portal local ([CLI](CLI_REFERENCE.md#cluster-local)). Sin controlador de medios responde "no disponible"; `reconciling`/`unknown` no es activación. No hay reintentos ni cancelación automática.
+
+## V5 Node / Nodo V5
+
+**EN:** [VoxyWatch Node setup and signed packages](https://github.com/VoxyWatch/voxywatch-node) are separate from the Portal and Capture Agent. Start with the documented Debian13 profile; another OS/architecture needs explicit qualification, not an inferred support claim. Enrollment/preparation does not activate capture. Preserve an approved pre-change snapshot and prior signed release; on failure stop activation, keep evidence and arrange controlled rollback with support, never blindly downgrade data.
+
+**ES:** [Instalación y paquetes firmados de VoxyWatch Node](https://github.com/VoxyWatch/voxywatch-node), separados del Portal y Capture Agent. Comienza con el perfil Debian13 documentado; otro sistema/arquitectura requiere validación explícita. Alta/preparación no activa captura. Conserva snapshot aprobado y release firmada anterior; ante fallo detén la activación, preserva evidencia y acuerda rollback controlado con soporte, sin degradar datos a ciegas.
 
 Support: [support@voxywatch.com](mailto:support@voxywatch.com) ·
 [WhatsApp +52 55 9221 7665](https://wa.me/525592217665) ·

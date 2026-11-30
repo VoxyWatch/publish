@@ -2,22 +2,13 @@
 
 New installation? Start with the [six-step setup guide](INITIAL_SETUP_CHANNELS.md).
 
-For the passive capture component use `voxywatch logs --unit capture-agent`.
-The historical `--unit probe` spelling remains accepted for existing scripts.
-Standalone **VoxyWatch Capture Agent** installation/help remains at
-[the original repository](https://github.com/VoxyWatch/voxywatch-probe).
+For passive capture use `voxywatch logs --unit capture-agent`; legacy `--unit probe` remains accepted. Standalone **VoxyWatch Capture Agent** [installation/help](https://github.com/VoxyWatch/voxywatch-probe) stays separate from Node.
 
 ## First sign-in and local recovery
 
-Fresh installations use username `admin` and password `voxywatch`. This is a
-public factory credential: change it at first portal sign-in before using CLI
-commands backed by protected portal routes. The portal keeps its change-password
-reminder and first-login protection. Do not paste your chosen credentials into
-command arguments, support tickets or AI chats. Local recovery and license
-installation remain available independently; use `voxywatch user --help` for
-the installed recovery commands. Updates, restarts and reinstalls preserve all
-existing accounts and passwords; they do not reset them to the factory password.
-An older installation's unique initial password remains valid until you change it.
+Fresh installations use `admin` / `voxywatch`: change this public factory credential at first portal sign-in before protected CLI operations. First-login protection remains enforced.
+Never put credentials in arguments, tickets or AI chats. Recovery and license installation remain independently available; see `voxywatch user --help`.
+Updates, restarts and reinstalls preserve accounts/passwords, including older unique initial passwords until changed; they never reset them to factory values.
 
 ## Command index
 
@@ -55,6 +46,15 @@ Use nested help for exact installed flags; commands never accept secrets on argv
 | <a id="snmp-configure"></a>`snmp configure` | Validate and save a JSON configuration patch (snmp). |
 | <a id="system-diagnostics"></a>`system diagnostics` | Inspect system diagnostics (system). |
 | <a id="system-database"></a>`system database` | Read administrator-only database settings and aggregate lock, chunk and wait counters. No tuning or restart. |
+| <a id="cluster-status"></a>`cluster status [--json]` | Read node inventory, telemetry freshness, queue pressure and observed portal-volume usage (bytes/inodes, not the nodes’ disks or write latency). Does not initialize a cluster or restart services. Unknown values are not healthy zeroes. |
+| <a id="cluster-nodes"></a>`cluster nodes [--json]` | Read the same inventory as Settings → Nodes & Cluster. In standalone mode the local portal observation proves the query role only; it does not certify capture, storage health or capacity. Node enrollment is a separate capability. |
+| <a id="cluster-config-validate"></a>`cluster config validate --stdin [--json]` | Validate a node configuration from stdin with the node parser. Input-only: no root, no host files, nothing saved. |
+| <a id="cluster-config-apply"></a>`cluster config apply --stdin --confirm APPLY_CLUSTER_CONFIG [--json]` | Save a validated node configuration as the private local file. Root only. Saved is not effective; no service is restarted. |
+| <a id="cluster-config-status"></a>`cluster config status [--json]` | Report whether a valid saved node configuration exists. Root only, read-only. Effective state is unknown. |
+| <a id="cluster-local-prepare"></a>`cluster local prepare --stdin --confirm PREPARE_LOCAL_CONTROL [--json]` | Send a prepare request (JSON on stdin) to the local media controller. Root only. A reply is not an activation. See [Local media control](#cluster-local). |
+| <a id="cluster-local-activate"></a>`cluster local activate --stdin --confirm ACTIVATE_LOCAL_CONTROL [--json]` | Send an activate request (JSON on stdin). Root only. Only the reported state is authoritative. |
+| <a id="cluster-local-status"></a>`cluster local status --stdin [--json]` | Read the state of a local-control operation (JSON on stdin). Root only, read-only. |
+| <a id="cluster-local-abort"></a>`cluster local abort --stdin --confirm ABORT_LOCAL_CONTROL [--json]` | Send an abort request (JSON on stdin) for an operation. Root only. |
 | <a id="capture-filters-status"></a>`capture filters status` | Inspect current state (capture filters). |
 | <a id="capture-filters-configure"></a>`capture filters configure` | Validate and save a JSON configuration patch (capture filters). |
 | <a id="config-export"></a>`config export` | Export supported initial-setup configuration (config). |
@@ -108,21 +108,8 @@ Use nested help for exact installed flags; commands never accept secrets on argv
 | <a id="transcripts-refinement-enable"></a>`transcripts refinement enable` | Enable the selected feature (transcripts refinement). |
 | <a id="transcripts-refinement-disable"></a>`transcripts refinement disable` | Disable the selected feature (transcripts refinement). |
 
-Use the installed local command for administrator work on the VoxyWatch host:
-
-```sh
-sudo voxywatch --help
-sudo voxywatch completion bash
-sudo voxywatch completion zsh
-```
-
-The command surface is allowlisted. There is no shell, global reset, purge, capture control, or SBC control. `--help` and both completion commands are static: they do not start the portal or contact a service. Use nested help for the exact installed syntax, for example:
-
-```sh
-sudo voxywatch capture filters --help
-sudo voxywatch transcripts --help
-sudo voxywatch user --help
-```
+Use `sudo voxywatch --help` on the host; `sudo voxywatch completion bash` and `sudo voxywatch completion zsh` generate completions without starting the portal or contacting services.
+The surface is allowlisted: no shell, global reset, purge, capture control, or SBC control. Nested static help gives installed syntax: `sudo voxywatch capture filters --help`, `sudo voxywatch transcripts --help`, `sudo voxywatch user --help`.
 
 ## Privileges, input, and output
 
@@ -165,7 +152,7 @@ printf '%s\n' '{"save_registers":false}' | \
 sudo voxywatch capture registrations status --json
 ```
 
-Administrative commands require `sudo`. Secrets, passwords, certificates and JSON use `stdin`, never a command argument. Do not put a secret in a shell variable or command history. `--json` returns a versioned object with `schema_version: 1`; it contains bounded metadata, not credentials or a claim that an external action succeeded.
+Administrative commands require `sudo`, except `cluster config validate`, which reads only stdin. Secrets, passwords, certificates and JSON use `stdin`, never a command argument. Do not put a secret in a shell variable or command history. `--json` returns a versioned object with `schema_version: 1`; it contains bounded metadata, not credentials or a claim that an external action succeeded.
 
 | Exit | Meaning |
 |---:|---|
@@ -174,7 +161,37 @@ Administrative commands require `sudo`. Secrets, passwords, certificates and JSO
 | 2 | Command syntax or arguments were rejected. |
 | 3 | Root privilege is required. |
 
-Syntax and privilege errors are structured when `--json` is present. Invalid stdin payload is an operation failure (exit 1), not a syntax result. A saved state is not proof that a running service has applied it; inspect the relevant status after an apply.
+Syntax and privilege errors are structured with `--json`; invalid stdin is an operation failure (exit 1). Saved state does not prove live application: inspect status after apply. Cluster configuration is local: `validate` has no application root check, but the installed binary stays `root:voxywatch` 0750, so OS permissions or `sudo` still apply. `apply`/`status` require root; saved configuration has unknown runtime effect and does not activate a node.
+
+### Installed preparation (`cluster local preparation`)
+
+Root-only explicit commands, separate from legacy media control:
+
+- <a id="cluster-local-preparation-reserve"></a>`cluster local preparation reserve --stdin --confirm RESERVE_LOCAL_PREPARATION`
+- <a id="cluster-local-preparation-prepare"></a>`cluster local preparation prepare --stdin --confirm PREPARE_LOCAL_PREPARATION`
+- <a id="cluster-local-preparation-reconcile"></a>`cluster local preparation reconcile --stdin --confirm RECONCILE_LOCAL_PREPARATION`
+- <a id="cluster-local-preparation-status"></a>`cluster local preparation status --stdin`
+
+All accept `--json`. Reserve input is exactly `{"operationId":null,"deadlineMs":1000}`; other actions require the reserved UUID. Deadline: integer1..60000ms. No plan, path, URL, token, dry-run or offline option. Status issues temporary local authorization without changing preparation.
+Prepared is not activated; ready remains false. Failure/uncertainty exits1: preserve the operation ID for explicit status/reconciliation; no automatic retry. A blocked root CLI lock needs operator investigation; commands do not repair it or restart services.
+
+### Local media control (`cluster local`) <a id="cluster-local"></a>
+
+`cluster local prepare`, `activate`, `status` and `abort` pass one JSON object from `stdin` (at most 64 KiB) to the local portal's internal control endpoint. All four require root before any input is read. The JSON is sent unchanged: the CLI does not add identities, deadlines or operation IDs, and it accepts no URL, token, `--dry-run` or `--offline` flag. Use nested help for the exact fields.
+
+```sh
+printf '%s\n' '{"operationId":"op-example"}' | \
+  sudo voxywatch cluster local status --stdin --json
+```
+
+What to expect:
+
+- The node answers "unavailable" (`local_control_unavailable`, exit 1) while no media controller is present. This is the normal state until the media runtime is installed; the CLI never creates a controller.
+- The reply fields `state`, `operationId`, `reason` and `ok` are printed as received. `reconciling` or `unknown` is not an activation: for `prepare`, `activate` and `abort` the exit is 1, and `saved`/`effective` are never reported as true by the CLI.
+- `prepare`, `activate` and `abort` take the single CLI lock and write an audit entry; `status` is read-only and takes no lock.
+- If the response is lost, the result is `partial_or_unconfirmed` with exit 1. Nothing is retried and nothing is aborted automatically. Run `cluster local status` with the operation ID to learn the actual state.
+
+**Español:** estos cuatro comandos requieren root, reciben un objeto JSON por `stdin` (máximo 64 KiB) y lo envían sin cambios al portal local. Mientras el nodo no tenga controlador de medios responden `local_control_unavailable` (salida 1). `reconciling` o `unknown` no equivale a activo, y si se pierde la respuesta el resultado es `partial_or_unconfirmed`; no hay reintentos ni cancelación automática.
 
 ## Read-only checks
 
@@ -205,7 +222,7 @@ sudo voxywatch user disable --username operator1 --dry-run --json
 sudo voxywatch update apply --dry-run --json
 ```
 
-Without `--dry-run`, only commands whose help shows `--confirm` require its exact confirmation; capture-filter and transcription configuration commands do not. An accepted TLS import or update request is not proof that a certificate or update is live.
+Without `--dry-run`, only commands whose help shows `--confirm` require its exact confirmation; capture-filter and transcription configuration commands do not. An accepted TLS import or update request is not proof that a certificate or update is live. The `cluster local` commands have no preview.
 
 ## Capture filters
 
@@ -226,49 +243,16 @@ sudo voxywatch transcripts refinement enable --dry-run --json
 
 ## Other bounded administration
 
-| Family | Exact actions | Purpose |
-|---|---|---|
-| Setup | `setup status`, `setup validate`, `setup apply`; `config export`, `config validate`, `config import` | Bounded initial setup only. |
-| AI and notifications | `ai test`, `ai key remove`; `notifications test` | Test configured AI or an explicit delivery channel. |
-| Security | `security recaptcha keys status`, `set`, `remove`, `test`; `security recaptcha test` | Manage or check reCAPTCHA material without exposing it. |
-| Operations | `logs`, `update check`, `update apply` | Bounded journal metadata and signed-update request/preview. |
-| Registration capture | `capture registrations status`; `capture registrations configure --stdin` | Inspect or validate storage/retention policy; disabling new storage does not erase prior evidence. |
-| Participant geography | `geography status`, `geography policies`; `geography configure --stdin` | Passive country policy using the same portal validation and revision checks. |
-| Threat evidence | `threats registrations`, `threats geography` | Read bounded observations; never block traffic or control the SBC. |
-| SNMP | `snmp status`; `snmp configure --stdin` | Inspect state or validate configuration with the portal's shared rules. |
-| System | `system diagnostics` | Bounded instantaneous system/hardware summary, without charts. |
-| System | `system database [--json]` | Administrator-only database snapshot. Inspect `status`: partial/unavailable and unknown values are not healthy zeroes. No queries or connection details are returned. |
+The command index covers setup, AI, notifications, security, operations, geography, threats and SNMP. Configuration uses shared portal validation; threats never block traffic. `system diagnostics` returns instantaneous hardware data, not charts. `system database --json` is admin-only: partial/unavailable or unknown is not healthy zero; no queries or connection details are returned.
 
-- `web tls validate --stdin` and `web tls import --stdin` accept JSON with
-  `cert_pem` and `key_pem`; use dry-run before import.
-- `web access status --json` reports host routing separately from TLS.
-  `web access validate --stdin` validates JSON using the authenticated portal;
-  `web access apply --stdin --confirm=APPLY_WEB_ACCESS` requests the scoped helper.
-  JSON: `mode` (`internal`/`public`), `host`, optional `aliases`, `access_policy`
-  (`open` default/`restricted`) and `allowed_hosts` (up to 32 exact IPs/DNS names).
-  Omitted lists preserve installed values. `--dry-run` validates input locally;
-  it does not prove live readiness. Accepted does not mean applied or verified.
-  Open routing preserves login and TLS verification; it does not make an
-  untrusted certificate or mismatched name trusted. See HTTPS_CONFIGURATION.md.
-- `user create` and `user reset-password` read the password from stdin.
-  Usernames and roles are explicit; an offline password reset preserves the
-  portal active/inactive state and never touches capture.
-- `api token create --stdin --output FILE` writes its one-time token only to
-  the selected protected output file. Token input JSON supports `name`,
-  `scopes`, `ips`, `rate_per_min`, and `expires_at`.
-- `api token list`, `api token status --id ID` and
-  `api token revoke --id ID --confirm REVOKE_TOKEN` inspect/revoke existing
-  credentials without revealing their values.
-- `geography key set --stdin` stores the dedicated provider credential;
-  `geography key remove --confirm REMOVE_GEO_KEY` removes it. Do not pass keys
-  as command-line arguments. Provider setup is admin-only; policy editing uses
-  the permissions of the authenticated portal identity.
-- For Google/Gemini transcription, use `provider: "google"` in transcription
-  configuration JSON. Its STT credential is separate from the chat provider;
-  `transcripts test --file FILE --confirm SEND_AUDIO` still sends selected audio.
-- `license install` accepts a file or `--stdin`; `license remove` supports a
-  preview. Legacy `voxywatch-license`, `voxywatch-ai-key`, and
-  `voxywatch-setup` remain available for compatibility.
+- `web tls validate --stdin` and `web tls import --stdin` accept `cert_pem`/`key_pem`; preview before import.
+- `web access status --json` separates routing from TLS; `web access validate --stdin` uses the authenticated portal, and `web access apply --stdin --confirm=APPLY_WEB_ACCESS` requests the scoped helper. JSON: `mode` (`internal`/`public`), `host`, optional `aliases`, `access_policy` (`open` default/`restricted`), `allowed_hosts` (up to32 exact IPs/DNS names). Omitted lists preserve values. Local `--dry-run` proves no live readiness; accepted is not applied/verified. Open routing preserves login/TLS, not trust in mismatched names or certificates. See [HTTPS](HTTPS_CONFIGURATION.md).
+- `user create` and `user reset-password` read passwords from stdin, with explicit usernames/roles. Offline reset preserves portal active/inactive state and never touches capture.
+- `api token create --stdin --output FILE` writes its one-time secret only to the protected file. JSON fields: `name`, `scopes`, `ips`, `rate_per_min`, `expires_at`.
+- `api token list`, `api token status --id ID`, `api token revoke --id ID --confirm REVOKE_TOKEN` inspect/revoke without exposing credentials.
+- `geography key set --stdin` stores the dedicated credential; `geography key remove --confirm REMOVE_GEO_KEY` removes it. Never use argv for keys. Provider setup is admin-only; policy edits use authenticated portal permissions.
+- Google/Gemini STT uses `provider: "google"` and a separate credential from chat; `transcripts test --file FILE --confirm SEND_AUDIO` sends selected audio.
+- `license install` accepts file/`--stdin`; `license remove` supports preview. Legacy `voxywatch-license`, `voxywatch-ai-key`, `voxywatch-setup` remain compatible.
 
 Run `sudo voxywatch <group> --help` before applying any command. This guide describes local administration only; it does not authorize a build, release, deployment, or action on network equipment.
 

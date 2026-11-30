@@ -160,6 +160,15 @@ _unexpected_installer_error() {
   _installer_fail "$status" "$line" "Unexpected installer error during ${INSTALL_STAGE}"
 }
 trap '_unexpected_installer_error "$?" "$LINENO"' ERR
+
+_wait_installer_pg_ready() {
+  local attempt
+  for ((attempt=1; attempt<=30; attempt++)); do
+    if "$PG_ISREADY" -h "$PG_SOCKET_DIR" -p "$PG_PORT" -t 1 >/dev/null 2>&1; then return 0; fi
+    if [ "$attempt" -lt 30 ]; then sleep 1; fi
+  done
+  err "The dedicated local data service did not become ready. Inspect its service logs before retrying."
+}
 # tty_ok: ¿hay terminal interactiva para prompts? Silencioso si no la hay (timer,
 # ssh sin tty, curl|bash sin terminal) — evita el ruido "/dev/tty: No such device".
 tty_ok() { { true </dev/tty; } 2>/dev/null; }
@@ -203,26 +212,27 @@ print_banner() {
 # not waste bandwidth and then fail. Package-manager trust remains the OS boundary;
 # the VoxyWatch tarball is still verified independently with the embedded vendor key.
 ensure_gpg() {
-  if command -v gpg >/dev/null 2>&1 && command -v gpg-agent >/dev/null 2>&1; then
+  # Minimal images can have gpg and its agent without the verifier used for the prior archive.
+  if command -v gpg >/dev/null 2>&1 && command -v gpg-agent >/dev/null 2>&1 && command -v gpgv >/dev/null 2>&1; then
     return 0
   fi
-  info "Complete GnuPG verifier not found — installing GPG and its agent..."
+  info "Complete GnuPG verifier not found — installing GPG, its agent and gpgv..."
   if command -v apt-get >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get update >/dev/null 2>&1 \
       || warn "Could not refresh apt metadata; trying the existing package cache"
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg >/dev/null 2>&1 \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg gpgv >/dev/null 2>&1 \
       || err "Could not install mandatory GnuPG with apt. Fix the OS repositories and retry."
   elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y --allowerasing gnupg2 >/dev/null 2>&1 \
+    dnf install -y --allowerasing gnupg2 /usr/bin/gpgv >/dev/null 2>&1 \
       || err "Could not install mandatory GnuPG with dnf. Fix the OS repositories and retry."
   elif command -v yum >/dev/null 2>&1; then
-    yum install -y gnupg2 >/dev/null 2>&1 \
+    yum install -y gnupg2 /usr/bin/gpgv >/dev/null 2>&1 \
       || err "Could not install mandatory GnuPG with yum. Fix the OS repositories and retry."
   else
     err "gpg is required to authenticate VoxyWatch releases, and no supported package manager (apt, dnf or yum) was found. Install GnuPG and retry."
   fi
-  command -v gpg >/dev/null 2>&1 && command -v gpg-agent >/dev/null 2>&1 \
-    || err "gpg and gpg-agent are required to authenticate VoxyWatch releases, but the complete verifier is still unavailable after package installation."
+  command -v gpg >/dev/null 2>&1 && command -v gpg-agent >/dev/null 2>&1 && command -v gpgv >/dev/null 2>&1 \
+    || err "gpg, gpg-agent and gpgv are required to authenticate VoxyWatch releases, but the complete verifier is still unavailable after package installation."
   ok "Complete GnuPG verifier available — signed release verification enabled"
 }
 
@@ -357,6 +367,12 @@ PIN_SHA256=""
 PIN_SIGNATURE_SHA256=""
 PIN_ARCHITECTURE=""
 PINNED_RELEASE=0
+PRIOR_VERSION=""
+PRIOR_SHA256=""
+LOCAL_RELEASE_DIR=""
+LOCAL_FRESH_RELEASE=0
+COLD_PREPARATION_ONLY=0
+RESUME_INITIALIZATION=0
 PORT_ARG=""
 HTTPS_MODE_ARG=""
 HTTPS_HOST_ARG=""
@@ -376,6 +392,12 @@ while [ $# -gt 0 ]; do
     --expected-sha256) _need_arg "$@"; PIN_SHA256="$2"; shift 2 ;;
     --expected-signature-sha256) _need_arg "$@"; PIN_SIGNATURE_SHA256="$2"; shift 2 ;;
     --expected-architecture) _need_arg "$@"; PIN_ARCHITECTURE="$2"; shift 2 ;;
+    --prior-version) _need_arg "$@"; PRIOR_VERSION="$2"; shift 2 ;;
+    --prior-sha256) _need_arg "$@"; PRIOR_SHA256="$2"; shift 2 ;;
+    --local-release-dir) _need_arg "$@"; LOCAL_RELEASE_DIR="$2"; shift 2 ;;
+    --fresh-local-release) LOCAL_FRESH_RELEASE=1; shift ;;
+    --prepare-cold-profile) COLD_PREPARATION_ONLY=1; shift ;;
+    --resume-initialization) RESUME_INITIALIZATION=1; shift ;;
     --port)    _need_arg "$@"; PORT_ARG="$2"; shift 2 ;;
     --https-mode) _need_arg "$@"; HTTPS_MODE_ARG="$2"; shift 2 ;;
     --https-host) _need_arg "$@"; HTTPS_HOST_ARG="$2"; shift 2 ;;
@@ -384,6 +406,10 @@ while [ $# -gt 0 ]; do
     *) err "Unknown option: $1" ;;
   esac
 done
+if [ -n "$PRIOR_VERSION$PRIOR_SHA256" ]; then
+  [[ "$PRIOR_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$PRIOR_SHA256" =~ ^[0-9a-f]{64}$ ]] \
+    || err "Prior runtime requires its exact authorized version and artifact SHA-256"
+fi
 # Identidad fijada por un operador: nunca degradar a latest ante un pin incompleto.
 if [ -n "$PIN_SHA256$PIN_SIGNATURE_SHA256$PIN_ARCHITECTURE" ]; then
   [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$PIN_SHA256" =~ ^[0-9a-f]{64}$ && "$PIN_SIGNATURE_SHA256" =~ ^[0-9a-f]{64}$ ]] \
@@ -393,15 +419,100 @@ if [ -n "$PIN_SHA256$PIN_SIGNATURE_SHA256$PIN_ARCHITECTURE" ]; then
   PINNED_RELEASE=1
   command -v flock >/dev/null || err "Pinned update requires an exclusive installer lock"
 fi
+if [ -n "$LOCAL_RELEASE_DIR" ]; then
+  if [ "${LOCAL_FRESH_RELEASE:-0}" = 1 ]; then
+    [ "$UPDATE_MODE" = 0 ] && [ "$PINNED_RELEASE" = 1 ] && [ -z "$PRIOR_VERSION$PRIOR_SHA256" ] \
+      && [ "${RESUME_INITIALIZATION:-0}" = 0 ] \
+      || err "A fresh local release requires exact artifact and architecture pins, without update, prior or resume options"
+  else
+    [ "$UPDATE_MODE" = 1 ] && [ "$PINNED_RELEASE" = 1 ] && [ -n "$PRIOR_VERSION" ] \
+      || err "Local release files require a pinned update with exact prior release pins"
+  fi
+  [[ "$LOCAL_RELEASE_DIR" = /* ]] || err "Local release directory must be absolute"
+elif [ "${LOCAL_FRESH_RELEASE:-0}" = 1 ]; then
+  err "A fresh local release requires a protected absolute --local-release-dir"
+fi
+if [ "$COLD_PREPARATION_ONLY" = 1 ]; then
+  /usr/bin/python3.13 -I -c 'import sys, importlib.util; assert sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 13) and importlib.util.MAGIC_NUMBER.hex() == "f30d0d0a"' \
+    || err "Cold preparation requires CPython 3.13; normal installation has no new Python requirement"
+  [ "$LOCAL_FRESH_RELEASE" = 1 ] || err "Cold preparation requires an explicitly pinned clean local installation"
+  [ -z "${SERVICE_CONTROL_ARG:-}" ] || [ "$SERVICE_CONTROL_ARG" = disabled ] \
+    || err "Cold preparation does not enable service control or start capture"
+  SERVICE_CONTROL_ARG=disabled
+fi
+# Explicit recovery only: a durable root operation for these exact pins is not
+# an orphaned installation. Validate it before relaxing the absence classifier.
+if [ "$RESUME_INITIALIZATION" = 1 ]; then
+  [ "$PINNED_RELEASE" = 1 ] || err "Initialization resume requires the exact pinned target release"
+  python3 - "$VERSION" "$PIN_SHA256" "$LOCAL_RELEASE_DIR" "$PRIOR_VERSION" "$PRIOR_SHA256" <<'PY' || err "No matching protected initialization operation exists"
+import json, os, re, stat, sys
+fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+try:
+    for part in ('var', 'lib', 'voxywatch-cli'):
+        nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        os.close(fd); fd = nxt
+        s = os.fstat(fd)
+        assert s.st_uid == 0 and not s.st_mode & 0o022
+    f = os.open('local-processing-installation.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    with os.fdopen(f, 'rb') as stream:
+        s = os.fstat(stream.fileno())
+        assert stat.S_ISREG(s.st_mode) and s.st_uid == 0 and s.st_nlink == 1 and not s.st_mode & 0o077 and s.st_size <= 16384
+        r = json.loads(stream.read(16385))
+    assert set(r) == {'version','operationId','authorityEpoch','target','prior','authorizationBootId'}
+    assert r['version'] == 1 and r['target']['version'] == sys.argv[1] and r['target']['artifactSha256'] == sys.argv[2]
+    if sys.argv[3]:
+        assert r['prior'] == {'priorVersion': sys.argv[4], 'priorArtifactSha256': sys.argv[5]}
+    if r['prior'] is not None:
+        assert os.path.isfile('/etc/voxywatch/voxywatch.conf') and not os.path.islink('/etc/voxywatch/voxywatch.conf')
+    for key in ('operationId','authorityEpoch'):
+        assert re.fullmatch(r'[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}', r[key])
+finally:
+    os.close(fd)
+PY
+fi
 # The installed configuration, not the caller's flags, is authoritative. This
 # also covers the documented curl | bash reinstall without --update.
 if [ -L "$CONF_FILE" ]; then
   err "Installed configuration must not be a symbolic link; restore a regular voxywatch.conf before retrying"
 elif [ -f "$CONF_FILE" ]; then
   [ -r "$CONF_FILE" ] || err "Installed configuration is unreadable; restore access before retrying"
+  [ "${LOCAL_FRESH_RELEASE:-0}" != 1 ] || err "Fresh local release refused: an installation already exists"
   UPDATE_MODE=1
-elif [ -e "$INSTALL_DIR" ] || [ -e "$CONF_FILE" ] || [ -L "$CONF_FILE" ]; then
+elif [ "${RESUME_INITIALIZATION:-0}" = 1 ]; then
+  : # Exact root journal proven above; preserve its operation, never call it fresh.
+elif [ -e "$INSTALL_DIR" ] || [ -L "$INSTALL_DIR" ] || [ -e "$CONF_FILE" ]; then
   err "Existing installation has no readable regular configuration; restore voxywatch.conf before retrying"
+else
+  # Missing binaries/configuration are not evidence of a new installation.
+  # Preserve orphaned data, authority receipts and dedicated service/DB state;
+  # never let a repair silently become first-run provisioning.
+  for _prior_path in "$CONF_DIR" "$DATA_DIR" /etc/voxywatch-cold /var/lib/voxywatch-cluster-config /var/lib/voxywatch-cli \
+    /etc/"${DB_ENGINE}"/*/voxywatch /var/lib/"${DB_ENGINE}"/*/voxywatch /var/lib/pgsql/voxywatch; do
+    if [ -e "$_prior_path" ] || [ -L "$_prior_path" ]; then
+      err "Prior VoxyWatch state exists without installed configuration; restore the installation before retrying"
+    fi
+  done
+  # A deleted unit file can still have a live/cached systemd service. Only an
+  # explicit not-found result is absence; errors and empty output are unknown.
+  for _prior_unit in voxywatch.service voxywatch-node.service voxywatch-sniffer.service voxywatch-srs.service \
+    voxywatch-probe.service voxywatch-capture-agent.service voxywatch-agentic.service voxywatch-"${DB_ENGINE}".service \
+    voxywatch-apply-update.service voxywatch-apply-web-access.service voxywatch-apply-transcript-storage.service \
+    voxywatch-update.service voxywatch-update.timer; do
+    for _prior_unit_dir in /etc/systemd/system /run/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+      for _prior_path in "${_prior_unit_dir}/${_prior_unit}" "${_prior_unit_dir}/${_prior_unit}.d"; do
+        if [ -e "$_prior_path" ] || [ -L "$_prior_path" ]; then
+          err "Prior VoxyWatch unit exists without installed configuration; restore the installation before retrying"
+        fi
+      done
+    done
+    _prior_load="$(timeout 5s systemctl show --property=LoadState,ActiveState "${_prior_unit}" 2>/dev/null)" \
+      || err "Cannot establish absence of prior VoxyWatch services; installation was not started"
+    case "$_prior_load" in
+      $'LoadState=not-found\nActiveState=inactive'|$'ActiveState=inactive\nLoadState=not-found') ;;
+      *) err "Prior VoxyWatch service state is present or unknown; restore the installation before retrying" ;;
+    esac
+  done
+  unset _prior_path _prior_unit _prior_unit_dir _prior_load
 fi
 [ "$REFRESH_EXTERNAL_DEPS" = "0" ] || [ "$UPDATE_MODE" = "1" ] \
   || err "--refresh-external-dependencies requires --update and a planned maintenance window"
@@ -529,9 +640,15 @@ case "$(uname -m)" in
 esac
 MANIFEST_PLATFORM="linux_${RELEASE_ARCH}"
 if [ "$PINNED_RELEASE" = "1" ]; then
-  [ "$UPDATE_MODE" = "1" ] && [[ "$PREVIOUS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-    || err "Pinned update requires a known installed version"
   [ "$PIN_ARCHITECTURE" = "linux-${RELEASE_ARCH}" ] || err "Pinned architecture does not match this host"
+  if [ "${LOCAL_FRESH_RELEASE:-0}" = 1 ]; then
+    [ "$UPDATE_MODE" = 0 ] && [ -z "$PREVIOUS_VERSION" ] || err "Fresh local release refused: predecessor detected"
+  else
+    [ "$UPDATE_MODE" = "1" ] && [[ "$PREVIOUS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+      || err "Pinned update requires a known installed version"
+    [ -z "${LOCAL_RELEASE_DIR:-}" ] || [ "${RESUME_INITIALIZATION:-0}" = 1 ] || [ "$PRIOR_VERSION" = "$PREVIOUS_VERSION" ] \
+      || err "Pinned local update must name the installed predecessor version"
+  fi
   MANIFEST_VERSION="$VERSION"
   if [ -n "$PREVIOUS_VERSION" ] && [ "$(printf '%s\n%s\n' "$PREVIOUS_VERSION" "$VERSION" | sort -V | head -1)" != "$PREVIOUS_VERSION" ]; then
     err "Pinned release is older than the installed version; downgrade is not allowed"
@@ -724,7 +841,46 @@ else
 fi
 echo ""
 
-# ── Download tarball ──────────────────────────────────────────────────────────
+# BEGIN pinned local release staging
+_stage_local_release_files() {
+  python3 - "$1" "$2" "$3" <<'LOCAL_RELEASE_PY'
+import os, re, shutil, stat, sys
+
+directory, archive, stage = sys.argv[1:]
+parts = directory.removeprefix('/').split('/')
+if not directory.startswith('/') or any(p in ('', '.', '..') for p in parts):
+    sys.exit('Invalid local release directory')
+if not re.fullmatch(r'voxywatch-v[0-9]+\.[0-9]+\.[0-9]+-linux-(x64|arm64)\.tar\.gz', archive):
+    sys.exit('Invalid local release filename')
+
+# Use descriptor-relative opens so that checking ownership and copying always
+# refer to the same objects. Never follow symlinks or wait on an input FIFO.
+try:
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+    for part in parts:
+        next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        os.close(fd)
+        fd = next_fd
+        info = os.fstat(fd)
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('insecure directory')
+    for name in (archive, archive + '.asc'):
+        source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(source, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise ValueError('insecure input')
+            dest = os.open(os.path.join(stage, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(dest, 'wb') as output:
+                shutil.copyfileobj(stream, output, 1024 * 1024)
+    os.close(fd)
+except (OSError, ValueError):
+    sys.exit('Local release inputs must be protected root-owned directories and regular files')
+LOCAL_RELEASE_PY
+}
+# END pinned local release staging
+
+# ── Stage tarball ─────────────────────────────────────────────────────────────
 TARBALL_NAME="voxywatch-v${VERSION}-linux-${RELEASE_ARCH}.tar.gz"
 TARBALL_DIR="voxywatch-v${VERSION}-linux-${RELEASE_ARCH}"
 DOWNLOAD_URL="${RELEASES_BASE}/v${VERSION}/${TARBALL_NAME}"
@@ -736,11 +892,17 @@ DOWNLOAD_URL="${RELEASES_BASE}/v${VERSION}/${TARBALL_NAME}"
 TMPDIR=$(mktemp -d)
 trap 'rm -rf "$TMPDIR"' EXIT
 
-info "Downloading ${TARBALL_NAME}..."
-curl -fsSL --connect-timeout 15 --max-time 600 --retry 2 --progress-bar \
-  "$DOWNLOAD_URL" -o "${TMPDIR}/${TARBALL_NAME}" \
-  || err "Failed to download ${DOWNLOAD_URL}"
-ok "Download complete: $(du -sh "${TMPDIR}/${TARBALL_NAME}" | cut -f1)"
+if [ -n "$LOCAL_RELEASE_DIR" ]; then
+  info "Staging pinned local release files..."
+  _stage_local_release_files "$LOCAL_RELEASE_DIR" "$TARBALL_NAME" "$TMPDIR" \
+    || err "Could not stage pinned local release files"
+else
+  info "Downloading ${TARBALL_NAME}..."
+  curl -fsSL --connect-timeout 15 --max-time 600 --retry 2 --progress-bar \
+    "$DOWNLOAD_URL" -o "${TMPDIR}/${TARBALL_NAME}" \
+    || err "Failed to download ${DOWNLOAD_URL}"
+fi
+ok "Package staged: $(du -sh "${TMPDIR}/${TARBALL_NAME}" | cut -f1)"
 
 # ── Verify SHA-256 ────────────────────────────────────────────────────────────
 ACTUAL_SHA256=$(python3 - "${TMPDIR}/${TARBALL_NAME}" <<'PY'
@@ -770,7 +932,7 @@ command -v gpg >/dev/null 2>&1 \
 if [ -n "${EXPECTED_SIG_URL:-}" ]; then
   if command -v gpg >/dev/null 2>&1; then
     info "Verifying GPG signature..."
-    if curl -fsSL --max-time 30 "$EXPECTED_SIG_URL" -o "${TMPDIR}/${TARBALL_NAME}.asc" 2>/dev/null; then
+    if [ -n "$LOCAL_RELEASE_DIR" ] || curl -fsSL --max-time 30 "$EXPECTED_SIG_URL" -o "${TMPDIR}/${TARBALL_NAME}.asc" 2>/dev/null; then
       if [ "$PINNED_RELEASE" = "1" ]; then
         ACTUAL_SIGNATURE_SHA256=$(sha256sum "${TMPDIR}/${TARBALL_NAME}.asc")
         ACTUAL_SIGNATURE_SHA256="${ACTUAL_SIGNATURE_SHA256%% *}"
@@ -804,8 +966,11 @@ import hashlib, json, pathlib, re, stat, sys
 root = pathlib.Path(sys.argv[1]).resolve()
 manifest_path = root / 'ARTIFACT-MANIFEST.json'
 data = json.loads(manifest_path.read_text())
-assert data.get('schema') == 1
 assert data.get('version') == sys.argv[2]
+assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', data['version'])
+major = int(data['version'].split('.')[0])
+assert major <= 5
+assert type(data.get('schema')) is int and data['schema'] == (2 if major == 5 else 1)
 assert data.get('architecture') == sys.argv[3]
 assert re.fullmatch(r'[0-9a-f]{40}', str(data.get('source_commit', '')))
 expected = set()
@@ -825,11 +990,97 @@ for item in data.get('entries', []):
     assert stat.S_IMODE(target.stat().st_mode) == item.get('mode')
 actual = {p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file() and p.name != 'ARTIFACT-MANIFEST.json'}
 assert actual == expected
+# This asset is required by the installed UI, not just optionally served from pkg.
+assert 'matrix-call-detail.js' in expected
+# A prior signed first-hop artifact may lack the whole private kit. Never
+# install or run a subset, even when its individual signatures/hashes match.
+cold_ingress = {'cold_ingress_peer.py', 'cold_ingress_peer_table.py', 'cold_ingress_frames.py', 'cold_ingress_rtp_worker.py'}
+assert (expected & cold_ingress) in (set(), cold_ingress)
+compiled_cold = {name + 'c' for name in cold_ingress}
+assert (expected & compiled_cold) in (set(), compiled_cold)
+assert not (expected & cold_ingress and expected & compiled_cold)
+if int(data['version'].split('.')[0]) >= 5:
+    assert compiled_cold <= expected and not (expected & cold_ingress)
+for name in expected & compiled_cold:
+    with (root / name).open('rb') as compiled:
+        assert compiled.read(4).hex() == 'f30d0d0a'
 PY
 then
   err "Artifact member integrity verification failed"
 fi
 ok "Extracted OK"
+
+# Never let an old readable module shadow a newly installed sourceless module.
+# Published pre-V5 installations have none; preserve unpublished test artifacts
+# and require explicit reconciliation instead of deleting them during upgrade.
+if [ -f "${EXTRACTED}/cold_ingress_rtp_worker.pyc" ]; then
+  for _cold_source in cold_ingress_peer.py cold_ingress_peer_table.py cold_ingress_frames.py cold_ingress_rtp_worker.py; do
+    [ ! -e "${INSTALL_DIR}/${_cold_source}" ] && [ ! -L "${INSTALL_DIR}/${_cold_source}" ] \
+      || err "Prior cold source requires controlled reconciliation before bytecode installation"
+  done
+fi
+
+# First initialization is a distinct root transaction. Persist authenticated
+# predecessor/new-runtime identity BEFORE replacing binaries or stopping services.
+# The initial absence check above, not missing binaries here, establishes fresh.
+V5_INITIALIZATION_REQUIRED=1
+command -v flock >/dev/null || err "Local initialization requires the exclusive installer lock"
+INIT_TARGET=$(python3 - "${EXTRACTED}/ARTIFACT-MANIFEST.json" "$ACTUAL_SHA256" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+files = {e['path']: e['sha256'] for e in m['entries']}
+print(json.dumps(dict(version=m['version'], artifactSha256=sys.argv[2],
+                     portalSha256=files['voxywatch-portal'], coreSha256=files['voxywatch-go-core'])))
+PY
+)
+_init_resume=0
+if [ "$COLD_PREPARATION_ONLY" = 1 ]; then
+  # This fresh mode intentionally never writes a legacy ledger or starts a
+  # service. The signed installer leaves a root-owned intent before any
+  # binary replacement; a later explicit activator supplies the cold proof.
+  install -d -o root -g root -m 0750 /etc/voxywatch-cold
+  printf '%s\n' "$INIT_TARGET" | install -o root -g root -m 0600 /dev/stdin /etc/voxywatch-cold/provisioning.json
+else
+printf '%s\n' "$INIT_TARGET" | "${EXTRACTED}/voxywatch-portal" --installed-initialization-resume-check \
+  || _init_resume=$?
+if [ "$_init_resume" = 5 ]; then
+  V5_INITIALIZATION_REQUIRED=0
+elif [ "$_init_resume" = 3 ]; then
+  INIT_PRIOR=null
+  if [ "$UPDATE_MODE" = 1 ]; then
+    [ -n "$PRIOR_SHA256" ] && [ "$PRIOR_VERSION" = "$PREVIOUS_VERSION" ] \
+      || err "First local initialization requires --prior-version and the independently authorized --prior-sha256"
+    _prior_name="voxywatch-v${PRIOR_VERSION}-linux-${RELEASE_ARCH}.tar.gz"
+    _prior_url="${RELEASES_BASE}/v${PRIOR_VERSION}/${_prior_name}"
+    curl -fsSL --connect-timeout 15 --max-time 600 --retry 2 "$_prior_url" -o "${TMPDIR}/prior.tar.gz" \
+      || err "Could not obtain the pinned prior runtime"
+    curl -fsSL --connect-timeout 15 --max-time 60 "${_prior_url}.asc" -o "${TMPDIR}/prior.asc" \
+      || err "Could not obtain the prior runtime signature"
+    _prior_home="${TMPDIR}/prior-keys"
+    mkdir -m 700 "$_prior_home"
+    _vw_release_pubkey | gpg --homedir "$_prior_home" --batch --quiet --import \
+      || err "Could not import the embedded vendor key"
+    gpg --homedir "$_prior_home" --batch --export >"${TMPDIR}/prior-keyring.gpg"
+    _prior_status=$(gpg --homedir "$_prior_home" --batch --status-fd 1 --verify "${TMPDIR}/prior.asc" "${TMPDIR}/prior.tar.gz" 2>/dev/null) \
+      || err "Prior vendor signature is invalid"
+    _prior_signer=$(printf '%s\n' "$_prior_status" | awk '$1=="[GNUPG:]" && $2=="VALIDSIG" {print $3}')
+    INIT_PRIOR=$(python3 "${EXTRACTED}/verify-prior-runtime.py" \
+      --archive "${TMPDIR}/prior.tar.gz" --signature "${TMPDIR}/prior.asc" \
+      --keyring "${TMPDIR}/prior-keyring.gpg" --signer "$_prior_signer" \
+      --version "$PRIOR_VERSION" --sha256 "$PRIOR_SHA256" --architecture "$RELEASE_ARCH" \
+      --installed-dir "$INSTALL_DIR") || err "Installed prior runtime is not authenticated"
+  elif [ -n "$PRIOR_VERSION$PRIOR_SHA256" ]; then
+    err "Prior runtime pins cannot describe a fresh installation"
+  fi
+  python3 - "$INIT_TARGET" "$INIT_PRIOR" <<'PY' | "${EXTRACTED}/voxywatch-portal" --installed-initialization-stage \
+    || err "Could not persist the root installation operation"
+import json, sys
+print(json.dumps(dict(target=json.loads(sys.argv[1]), prior=json.loads(sys.argv[2]))))
+PY
+elif [ "$_init_resume" != 0 ]; then
+  err "Prior initialization requires reconciliation; runtime was not replaced"
+fi
+fi
 
 # ── Create service user ───────────────────────────────────────────────────────
 if ! id "$SERVICE_USER" &>/dev/null; then
@@ -838,6 +1089,9 @@ if ! id "$SERVICE_USER" &>/dev/null; then
   ok "User '${SERVICE_USER}' created"
 else
   ok "User '${SERVICE_USER}' already exists"
+fi
+if [ "$COLD_PREPARATION_ONLY" = 1 ]; then
+  chgrp "$SERVICE_USER" /etc/voxywatch-cold
 fi
 
 # ── Transactional file rollback for updates ──────────────────────────────────
@@ -948,6 +1202,7 @@ if [ "$UPDATE_MODE" = "1" ] && [ -d "$INSTALL_DIR" ] && [ -f "$CONF_FILE" ]; the
     etc/systemd/system/voxywatch-apply-update.service \
     etc/systemd/system/voxywatch-apply-web-access.service \
     etc/systemd/system/voxywatch-apply-transcript-storage.service \
+    etc/systemd/system/voxywatch-node.service \
     etc/sysctl.d/99-voxywatch.conf \
     usr/local/sbin/voxywatch-license \
     usr/local/sbin/voxywatch-ai-key; do
@@ -1134,6 +1389,11 @@ install -o root -g voxywatch -m 750 "${EXTRACTED}/voxywatch-portal"   "${INSTALL
 mv -f "${INSTALL_DIR}/voxywatch-portal.new" "${INSTALL_DIR}/voxywatch-portal"
 install -o root -g voxywatch -m 640 "${EXTRACTED}/hep_sniffer.py"     "${INSTALL_DIR}/hep_sniffer.py"
 install -o root -g voxywatch -m 640 "${EXTRACTED}/capture_storage_policy.py" "${INSTALL_DIR}/capture_storage_policy.py"
+if [ -f "${EXTRACTED}/cold_ingress_rtp_worker.pyc" ]; then
+  for _cold_helper in cold_ingress_peer.pyc cold_ingress_peer_table.pyc cold_ingress_frames.pyc cold_ingress_rtp_worker.pyc; do
+    install -o root -g voxywatch -m 640 "${EXTRACTED}/${_cold_helper}" "${INSTALL_DIR}/${_cold_helper}"
+  done
+fi
 install -o root -g voxywatch -m 640 "${EXTRACTED}/get-hwid.js"        "${INSTALL_DIR}/get-hwid.js"
 [ -f "${EXTRACTED}/voxywatch-mcp.js" ] && install -o root -g voxywatch -m 644 "${EXTRACTED}/voxywatch-mcp.js" "${INSTALL_DIR}/voxywatch-mcp.js"
 install -o root -g voxywatch -m 640 "${EXTRACTED}/migrate_to_db.js"   "${INSTALL_DIR}/migrate_to_db.js" 2>/dev/null || true
@@ -1214,9 +1474,11 @@ if [ -d "${EXTRACTED}/docs/ai" ]; then
   done
 fi
 for operational_doc in FLASH_CALL_DETECTION.md MCP_SERVER.md INITIAL_SETUP_CHANNELS.md IMPLEMENTED_FEATURES.md LICENSE_CLI.md CLI_REFERENCE.md AI_CREDENTIALS.md API_REFERENCE.md HTTPS_CONFIGURATION.md SPEECH_TO_TEXT_BETA.md PASSIVE_MIRROR_CAPTURE.md; do
-  [ -f "${EXTRACTED}/docs/${operational_doc}" ] || continue
+  _operational_source="${EXTRACTED}/docs/ai/operations/${operational_doc}"
+  [ -f "$_operational_source" ] || _operational_source="${EXTRACTED}/docs/${operational_doc}"
+  [ -f "$_operational_source" ] || continue
   install -d -o root -g voxywatch -m 750 "${INSTALL_DIR}/docs"
-  install -o root -g voxywatch -m 640 "${EXTRACTED}/docs/${operational_doc}" \
+  install -o root -g voxywatch -m 640 "$_operational_source" \
     "${INSTALL_DIR}/docs/${operational_doc}"
 done
 
@@ -1228,6 +1490,7 @@ install -o root -g voxywatch -m 640 "${EXTRACTED}/app.js"     "${INSTALL_DIR}/ap
 install -o root -g voxywatch -m 640 "${EXTRACTED}/chart.umd.min.js"  "${INSTALL_DIR}/chart.umd.min.js"  2>/dev/null || true
 install -o root -g voxywatch -m 640 "${EXTRACTED}/frontend-runtime.js" "${INSTALL_DIR}/frontend-runtime.js" 2>/dev/null || true
 install -o root -g voxywatch -m 640 "${EXTRACTED}/frontend-shell.js" "${INSTALL_DIR}/frontend-shell.js"
+install -o root -g voxywatch -m 640 "${EXTRACTED}/matrix-call-detail.js" "${INSTALL_DIR}/matrix-call-detail.js"
 install -o root -g voxywatch -m 640 "${EXTRACTED}/product-ux.js" "${INSTALL_DIR}/product-ux.js"
 install -o root -g voxywatch -m 640 "${EXTRACTED}/update-checker.js" "${INSTALL_DIR}/update-checker.js" 2>/dev/null || true
 if [ -d "${EXTRACTED}/assets/brand" ]; then
@@ -1445,13 +1708,21 @@ if [ "$UPDATE_MODE" = "0" ]; then
     || err "Could not install required local extension"
 fi
 
-# 2) Crear el cluster dedicado si no existe (puerto no-default, auth local peer)
+# 2) Crear el cluster dedicado si no existe. Debian deja el HBA de initdb
+# intacto si se pasa una opción --auth: fijar ambos métodos evita el default
+# trust en TCP. Nunca reescribir el HBA de instalaciones existentes.
+CREATED_PG_CLUSTER=0
 PG_CLUSTER_ROWS="$(pg_lsclusters -h 2>/dev/null)"
 if ! printf '%s\n' "$PG_CLUSTER_ROWS" | awk '{print $1" "$2}' | grep -x "${PG_VER} ${PG_CLUSTER}" >/dev/null; then
-  pg_createcluster "${PG_VER}" "${PG_CLUSTER}" -p "${PG_PORT}" -- --auth-local=peer >/dev/null \
+  pg_createcluster "${PG_VER}" "${PG_CLUSTER}" -p "${PG_PORT}" -- --auth-local=peer --auth-host=scram-sha-256 >/dev/null \
     || err "pg_createcluster failed"
+  CREATED_PG_CLUSTER=1
 fi
 PG_CONF_DIR="/etc/${DB_ENGINE}/${PG_VER}/${PG_CLUSTER}"
+if [ "$CREATED_PG_CLUSTER" = 1 ]; then
+  grep -Eq '^[[:blank:]]*[^#[:space:]]' "${PG_CONF_DIR}/pg_hba.conf" \
+    || err "The new local data service has no authentication rules in pg_hba.conf. Refusing to start it."
+fi
 
 # 3) Bind only to localhost and tune conservatively for this host.
 sed -i "s/^#\?listen_addresses.*/listen_addresses = 'localhost'/" "${PG_CONF_DIR}/${DB_ENGINE}.conf"
@@ -1463,15 +1734,13 @@ if [ "$UPDATE_MODE" = "0" ] || [ "$REFRESH_EXTERNAL_DEPS" = "1" ]; then
 fi
 
 systemctl enable --now "${DB_ENGINE}@${PG_VER}-${PG_CLUSTER}" >/dev/null 2>&1 \
-  || pg_ctlcluster "${PG_VER}" "${PG_CLUSTER}" start >/dev/null 2>&1 || true
+  || pg_ctlcluster "${PG_VER}" "${PG_CLUSTER}" start >/dev/null 2>&1 \
+  || warn "Local data service start did not confirm success; checking the dedicated local socket before SQL"
 PG_SERVICE="${DB_ENGINE}@${PG_VER}-${PG_CLUSTER}.service"
 fi
 
-# 4) Esperar readiness del cluster
-for i in $(seq 1 30); do
-  "$PG_ISREADY" -h "${PG_SOCKET_DIR}" -p "${PG_PORT}" >/dev/null 2>&1 && break
-  sleep 1
-done
+# 4) No ejecutar SQL de inicialización sobre un socket que nunca estuvo listo.
+_wait_installer_pg_ready
 
 # 5) Local role, data store, extension and schema.
 PSQL_SU="sudo -u postgres ${PG_PSQL} -h ${PG_SOCKET_DIR} -p ${PG_PORT} -v ON_ERROR_STOP=1"
@@ -1947,9 +2216,13 @@ EOF
   fi
   timeout 45s "${INSTALL_DIR}/agentic/install-agentic-deps.sh" --check >/dev/null 2>&1 \
     || err "Managed AI runtime is not healthy; installation cannot be marked ready. Contact support@voxywatch.com"
-  systemctl enable voxywatch-agentic.service >/dev/null 2>&1 || true
-  systemctl restart voxywatch-agentic.service >/dev/null 2>&1 || err "Managed AI runtime could not start. Contact support@voxywatch.com"
-  ok "Managed AI runtime ready"
+  if [ "$COLD_PREPARATION_ONLY" = 1 ]; then
+    ok "Managed AI runtime verified; service remains disabled during cold preparation"
+  else
+    systemctl enable voxywatch-agentic.service >/dev/null 2>&1 || true
+    systemctl restart voxywatch-agentic.service >/dev/null 2>&1 || err "Managed AI runtime could not start. Contact support@voxywatch.com"
+    ok "Managed AI runtime ready"
+  fi
 fi
 
 # ── Service-control scripts (opt-in privilege grant) ──────────────────────────
@@ -2165,8 +2438,27 @@ else
 fi
 
 systemctl daemon-reload
-systemctl enable voxywatch voxywatch-sniffer
-ok "Systemd units installed and enabled"
+if [ "$COLD_PREPARATION_ONLY" = 1 ]; then
+  ok "Systemd units installed; portal and capture remain disabled during cold preparation"
+else
+  systemctl enable voxywatch voxywatch-sniffer
+  ok "Systemd units installed and enabled"
+fi
+
+# ── Cluster node unit (opt-in, F3.4) ─────────────────────────────────────────
+# La unidad voxywatch-node.service se instala DESHABILITADA y nunca se inicia aquí.
+# Preflight fail-closed: si arch/systemd/unidad no son válidos, no se toca nada y
+# la instalación principal continúa (el nodo es opcional). Recibo en /var/log.
+if [ -x "${EXTRACTED}/install-node-unit.sh" ] && [ -f "${EXTRACTED}/voxywatch-node.service" ]; then
+  if bash "${EXTRACTED}/install-node-unit.sh" --source "${EXTRACTED}/voxywatch-node.service" \
+       --receipt /var/log/voxywatch-node-unit.json 2>/dev/null; then
+    ok "Cluster node unit installed (opt-in, DISABLED — activate manually with 'systemctl enable --now voxywatch-node' after 'cluster config apply')"
+  else
+    info "Cluster node unit not installed (preflight failed); install is unaffected — node role stays opt-in manual"
+  fi
+else
+  info "Cluster node unit artifacts not present in this bundle; skipping opt-in node unit"
+fi
 
 # ── Updates: aviso en el portal, NO auto-aplicar (v2.80) ────────────────────────
 # A partir de v2.80 VoxyWatch NO se auto-actualiza. El portal verifica cada hora si
@@ -2190,6 +2482,29 @@ systemctl daemon-reload
 ok "Updates: opt-in — the portal notifies you, the admin applies with one click"
 
 # ── Start services ────────────────────────────────────────────────────────────
+if [ "$COLD_PREPARATION_ONLY" = 1 ]; then
+  for _cold_required in voxywatch voxywatch-sniffer voxywatch-node; do
+    _cold_load="$(systemctl show -p LoadState --value "$_cold_required")" || err "Could not verify required cold service unit"
+    [ "$_cold_load" = loaded ] || err "Cold preparation stopped: a mandatory product unit is missing or invalid"
+  done
+  for _cold_svc in voxywatch voxywatch-sniffer voxywatch-node voxywatch-srs voxywatch-agentic voxywatch-capture-agent; do
+    _cold_state="$(systemctl show -p ActiveState --value "$_cold_svc")" || err "Could not verify cold preparation service state"
+    [ "$_cold_state" = inactive ] || err "Cold preparation stopped: a product service became active"
+  done
+  # Cold admission requires explicit, readable settings. Materialize the
+  # existing defaults for a fresh install, as the service account and never
+  # overwriting any settings the operator already supplied. An interrupted
+  # seed must not be mistaken for an activated install.
+  _cold_settings="${DATA_DIR}/voxywatch_settings.json"
+  if [ ! -e "$_cold_settings" ] && [ ! -L "$_cold_settings" ]; then
+    runuser -u "$SERVICE_USER" -- /bin/bash -c 'umask 077; set -o noclobber; printf "%s\n" "{}" > "$1"' -- "$_cold_settings" \
+      || err "Could not prepare default cold settings; capture remains stopped"
+  fi
+  [ -f "$_cold_settings" ] && [ ! -L "$_cold_settings" ] || err "Cold settings file is unavailable or unsafe"
+  install -o root -g root -m 0600 /etc/voxywatch-cold/provisioning.json /etc/voxywatch-cold/staging-complete.json
+  ok "Signed files and database schema staged for cold provisioning; no capture service has started"
+  exit 0
+fi
 info "Starting services..."
 systemctl start voxywatch-sniffer
 systemctl start voxywatch
@@ -2238,6 +2553,17 @@ for _svc in voxywatch-sniffer voxywatch; do
 done
 [ "$SERVICE_START_FAILED" = "0" ] \
   || err "Installation files were applied, but one or more core services failed health verification"
+
+if [ "$V5_INITIALIZATION_REQUIRED" = 1 ]; then
+  # An armed request may have committed even if its response was lost. Do not
+  # restore older executables or retry POST after this point; retain the receipt.
+  ROLLBACK_READY=0
+  "${INSTALL_DIR}/voxywatch-portal" --installed-initialization-run \
+    || err "Local initialization is unconfirmed; retain the root receipt and reconcile without another dispatch"
+else
+  printf '%s\n' "$INIT_TARGET" | "${INSTALL_DIR}/voxywatch-portal" --installed-initialization-verify-existing \
+    || err "Existing local authority or installed portal identity is unconfirmed"
+fi
 
 # The new release is healthy. Keep the root-only snapshot for an explicit
 # operator rollback, but disarm automatic restoration before final reporting.
@@ -2322,7 +2648,8 @@ if [ "$UPDATE_MODE" = "0" ] || [ "$EXISTING_INSTALL" = "0" ]; then
 fi
 echo ""
 echo -e "  ${BOLD}Updates:${NC} opt-in — the portal checks hourly and notifies you in the bell 🔔"
-echo "    Apply with one click from the update controls at the top of Settings"
+echo "    First upgrade to V5: planned administrator update with exact target/prior pins."
+echo "    Primer salto a V5: actualización administrativa planificada con pins exactos."
 echo ""
 [ -z "${INSTALL_LOG:-}" ] || rm -f "$INSTALL_LOG"
 

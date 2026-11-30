@@ -177,6 +177,12 @@ MCP is optional and initially disabled. Follow [MCP_SERVER.md](MCP_SERVER.md) an
 `mcp:read` plus `mcp:configure`, a reviewed dry run and explicit `APPLY_SETUP`.
 Never give an AI assistant your portal password or a secret to put into setup JSON.
 
+Local media control (`sudo voxywatch cluster local ...`) is not part of first installation
+and needs no setup here. Until a media controller is present on the node the portal answers
+"unavailable"; see [CLI_REFERENCE.md](CLI_REFERENCE.md#cluster-local). /
+El control local de medios (`sudo voxywatch cluster local ...`) no forma parte de la primera
+instalación. Mientras el nodo no tenga un controlador de medios, el portal responde "no disponible".
+
 ## Trunk catalog imports
 
 In **Configuration → Trunks**, download the current import template and review the

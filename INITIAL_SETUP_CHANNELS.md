@@ -1,6 +1,6 @@
 # First installation: from a new server to your first call
 
-Start here: an LLM, AI subscription or MCP is not required for capture, statistics or reports.
+Use this guide for the Portal. For remote SIP capture and local processing, see [deployment options](FEATURES.md#deployment). An LLM, AI subscription or MCP is not required for capture, statistics or reports.
 
 1. [Check prerequisites](#1-check-prerequisites).
 2. [Choose your capture method](#2-choose-your-capture-method).

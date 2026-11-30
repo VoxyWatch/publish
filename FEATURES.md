@@ -15,12 +15,23 @@ VoxyWatch provides a self-hosted operational workspace for voice networks:
 - Signed updates and role-based administration.
 - A bounded local administrator CLI with dry-run previews and safe JSON output.
 
-Availability depends on the configured capture source and the evidence present
-in customer traffic. Optional or Beta capabilities require administrator opt-in.
+Availability depends on the capture source, observed traffic and enabled settings.
 
-For V5, [VoxyWatch Node](https://github.com/VoxyWatch/voxywatch-node) installs separately for HEP SIP and CDR synchronization to Matrix over mutual TLS. It does not send recordings; outage retention is bounded. A fresh topology does not carry historical calls, recordings or queued traffic. Check the destination settings and user access before redirecting traffic, and keep the prior system for rollback.
-**First upgrade from 4.7.13:** use a scheduled, administrator-run update with verified hashes for both the prior installation artifact and the signed V5 package. The old one-click updater cannot supply the required prior pins. [Support](mailto:support@voxywatch.com) can guide the upgrade without replacing or deleting the existing configuration.
+## Deployment
 
-See the [Implemented Feature Reference](IMPLEMENTED_FEATURES.md) for user-facing
-availability and the [README](README.md) for installation and configuration
-links.
+~~~mermaid
+flowchart LR
+  subgraph A["All-in-one / Todo en uno"]
+    S1["SBC or Capture Agent"] -->|"Configured capture input"| P1["VoxyWatch Portal"]
+  end
+  subgraph B["Distributed SIP / SIP distribuido"]
+    S2["SBC or Capture Agent"] -->|"HEP SIP"| N["VoxyWatch Node"]
+    N -->|"CDRs · HTTPS with mutual TLS"| P2["Central Portal / Matrix"]
+  end
+~~~
+
+[Portal setup](INITIAL_SETUP_CHANNELS.md) · [Node installation, firewall and enrollment](https://github.com/VoxyWatch/voxywatch-node/blob/main/SETUP.md) · [Feature reference](IMPLEMENTED_FEATURES.md)
+
+The Node processes SIP locally and sends CDRs, not recordings. Temporary offline storage is bounded.
+Una instalación nueva no traslada el historial. Valida usuarios, configuración y una llamada antes de mover el tráfico; conserva el origen para revertir.
+For a first upgrade from 4.7.13, plan a maintenance window and [contact support](mailto:support@voxywatch.com) for the signed upgrade procedure. The old one-click updater cannot pass the required verification values.

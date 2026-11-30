@@ -2,30 +2,26 @@
 
 <img src="assets/voxywatch-wordmark.png" alt="VoxyWatch" width="520">
 
-### Voice-network observability, under your control
-
 </div>
 
-VoxyWatch is self-hosted observability for call evidence, CDRs, statistics, incidents, reports and permitted media analysis. It never configures or controls your SBC; AI is optional.
+**Voice-network observability, under your control.** VoxyWatch is self-hosted for call evidence, CDRs, statistics, incidents, reports and permitted media analysis. It never configures or controls your SBC; AI is optional.
 
-## Start here — your first installation
+## Install and verify your first call
 
-**[Open the six-step installation and setup guide](https://github.com/VoxyWatch/publish/blob/main/INITIAL_SETUP_CHANNELS.md)**
+Start with the [six-step installation guide](INITIAL_SETUP_CHANNELS.md): check the server, choose capture, install, configure, verify a test call and prepare for daily operation.
+Open the HTTPS address printed by the installer. See [HTTPS configuration](HTTPS_CONFIGURATION.md) for hostname and certificate trust.
 
-Prerequisites → capture → installation → minimum setup → first call → daily operation.
+**Initial credentials:** `admin` / `voxywatch` on fresh installations. Change the password at first sign-in. Updates preserve existing accounts and passwords. Restrict portal access to your management network.
 
-## Install and first access
+## Choose a deployment / Elige cómo instalar
 
-Use the [official installation command](INITIAL_SETUP_CHANNELS.md#3-install-and-sign-in)
-after checking the [supported platforms](INITIAL_SETUP_CHANNELS.md#1-check-prerequisites).
-Open the HTTPS **Web portal** address printed by the installer;
-see the [HTTPS guide](HTTPS_CONFIGURATION.md) for certificate trust and hostname setup.
+- **Single site / Un sitio:** [install the Portal](INITIAL_SETUP_CHANNELS.md) and configure its capture source.
+- **Remote SIP sites / Sitios SIP remotos:** keep one central Portal (Matrix) and add a [VoxyWatch Node](https://github.com/VoxyWatch/voxywatch-node) for capture and local processing.
+- **Packet forwarding / Reenvío de paquetes:** use the [Capture Agent](https://github.com/VoxyWatch/voxywatch-probe) to export traffic from a mirror or host. It is not a Node or a Portal.
 
-**Initial credentials:** `admin` / `voxywatch` on fresh installations. Change the
-password at first sign-in. Updates preserve existing accounts and passwords.
-Keep portal access restricted to your intended management users/networks.
+[Deployment diagrams / Diagramas de despliegue](FEATURES.md#deployment)
 
-## Choose what your network can provide
+## Capture sources
 
 - **HEP:** signaling and exported RTP/RTCP; signaling alone does not provide audio.
 - **SIPREC:** supplied recording metadata/media, not the original SIP exchange or original-call ASR/NER/PDD.
@@ -41,24 +37,16 @@ Configure **Settings → Capture Sources** and your sender/mirror, then verify a
 - [Passive Mirror Capture](PASSIVE_MIRROR_CAPTURE.md)
 - [HTTPS access](HTTPS_CONFIGURATION.md) and [local CLI](CLI_REFERENCE.md)
 - [API](API_REFERENCE.md) and [MCP connection](MCP_SERVER.md)
-- [Speech to Text Beta](SPEECH_TO_TEXT_BETA.md) and [LLM credentials](AI_CREDENTIALS.md)
+- [LLM credentials](AI_CREDENTIALS.md)
 - [Reports](REPORTS.md) and [available features](FEATURES.md)
 
-AI, MCP, recording and transcription need appropriate administrator configuration
-and permission to process the selected data. Review privacy before enabling external providers.
-Updates are administrator-initiated and verify signed releases.
+AI, MCP, recording and transcription require administrator configuration and permission to process the selected data. Review privacy before enabling external providers. Updates are administrator-initiated and verify signed releases.
 
 ## Local media control commands / Comandos de control local de medios
 
 **EN:** `sudo voxywatch cluster local prepare|activate|status|abort` send administrator requests to the local portal ([CLI](CLI_REFERENCE.md#cluster-local)). Without a media controller it answers "unavailable"; `reconciling`/`unknown` is not activation. No automatic retry or abort.
 
 **ES:** Los mismos comandos envían solicitudes administrativas al portal local ([CLI](CLI_REFERENCE.md#cluster-local)). Sin controlador de medios responde "no disponible"; `reconciling`/`unknown` no es activación. No hay reintentos ni cancelación automática.
-
-## V5 Node / Nodo V5
-
-**EN:** [VoxyWatch Node setup and signed packages](https://github.com/VoxyWatch/voxywatch-node) are separate from the Portal and Capture Agent. Start with the documented Debian13 profile; another OS/architecture needs explicit qualification, not an inferred support claim. Enrollment/preparation does not activate capture. Preserve an approved pre-change snapshot and prior signed release; on failure stop activation, keep evidence and arrange controlled rollback with support, never blindly downgrade data.
-
-**ES:** [Instalación y paquetes firmados de VoxyWatch Node](https://github.com/VoxyWatch/voxywatch-node), separados del Portal y Capture Agent. Comienza con el perfil Debian13 documentado; otro sistema/arquitectura requiere validación explícita. Alta/preparación no activa captura. Conserva snapshot aprobado y release firmada anterior; ante fallo detén la activación, preserva evidencia y acuerda rollback controlado con soporte, sin degradar datos a ciegas.
 
 Support: [support@voxywatch.com](mailto:support@voxywatch.com) ·
 [WhatsApp +52 55 9221 7665](https://wa.me/525592217665) ·

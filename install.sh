@@ -1111,8 +1111,18 @@ WEB_ACCESS_DROPIN_WAS_PRESENT=0
 CADDY_WAS_ACTIVE=0
 CADDY_WAS_INSTALLED=0
 CADDY_CONFIG_CHANGED=0
+STORAGE_SERVICE_PRESENT=0
+STORAGE_TIMER_PRESENT=0
+STORAGE_MAP_PRESENT=0
+STORAGE_TIMER_ENABLED=0
+STORAGE_TIMER_ACTIVE=0
 command -v caddy >/dev/null 2>&1 && CADDY_WAS_INSTALLED=1 || true
 rollback_update() {
+  if [ "${STORAGE_QUIESCED:-0}" = "1" ]; then
+    python3 "${EXTRACTED}/storage-headroom-install.py" rollback --psql "$PG_PSQL" --socket "$PG_SOCKET_DIR" --port "$PG_PORT" --database "$DB_NAME" --receipt "${ROLLBACK_DIR}/storage-policy.json" \
+      || warn "Compression scheduling rollback needs inspection; original policy metadata retained"
+    STORAGE_QUIESCED=0
+  fi
   local reason="${1:-unexpected_error}"
   [ "$ROLLBACK_READY" = "1" ] || return 0
   ROLLBACK_READY=0
@@ -1120,6 +1130,22 @@ rollback_update() {
   warn "Update failed (${reason}); restoring the previous VoxyWatch files..."
   systemctl stop voxywatch voxywatch-sniffer 2>/dev/null || true
   if tar -xzf "$ROLLBACK_ARCHIVE" -C /; then
+    # Retain newly introduced observer artifacts privately, rather than leaving
+    # a timer referring to helpers removed by file rollback.
+    systemctl disable --now voxywatch-storage-observer.timer 2>/dev/null || true
+    systemctl stop voxywatch-storage-observer.service 2>/dev/null || true
+    if [ "$STORAGE_SERVICE_PRESENT" = 0 ] && [ -f /etc/systemd/system/voxywatch-storage-observer.service ]; then
+      mv /etc/systemd/system/voxywatch-storage-observer.service "$ROLLBACK_DIR/storage-observer.service.failed"
+    fi
+    if [ "$STORAGE_TIMER_PRESENT" = 0 ] && [ -f /etc/systemd/system/voxywatch-storage-observer.timer ]; then
+      mv /etc/systemd/system/voxywatch-storage-observer.timer "$ROLLBACK_DIR/storage-observer.timer.failed"
+    fi
+    if [ "$STORAGE_MAP_PRESENT" = 0 ] && [ -f /etc/voxywatch-storage/topology.json ]; then
+      mv /etc/voxywatch-storage/topology.json "$ROLLBACK_DIR/storage-topology.failed.json"
+    fi
+    systemctl daemon-reload 2>/dev/null || true
+    [ "$STORAGE_TIMER_ENABLED" = 0 ] || systemctl enable voxywatch-storage-observer.timer 2>/dev/null || true
+    [ "$STORAGE_TIMER_ACTIVE" = 0 ] || systemctl start voxywatch-storage-observer.timer 2>/dev/null || true
     if [ -f "${EXTRACTED}/capture-agent-service-receipt.json" ]; then
       python3 "${EXTRACTED}/capture-agent-migrate-service.py" rollback \
         "${EXTRACTED}/capture-agent.service" "${EXTRACTED}/capture-agent-service-receipt.json" \
@@ -1173,6 +1199,11 @@ if [ "$UPDATE_MODE" = "1" ] && [ -f "${EXTRACTED}/migrate.sh" ]; then
 fi
 
 if [ "$UPDATE_MODE" = "1" ] && [ -d "$INSTALL_DIR" ] && [ -f "$CONF_FILE" ]; then
+  [ ! -f /etc/systemd/system/voxywatch-storage-observer.service ] || STORAGE_SERVICE_PRESENT=1
+  [ ! -f /etc/systemd/system/voxywatch-storage-observer.timer ] || STORAGE_TIMER_PRESENT=1
+  [ ! -f /etc/voxywatch-storage/topology.json ] || STORAGE_MAP_PRESENT=1
+  systemctl is-enabled --quiet voxywatch-storage-observer.timer 2>/dev/null && STORAGE_TIMER_ENABLED=1 || true
+  systemctl is-active --quiet voxywatch-storage-observer.timer 2>/dev/null && STORAGE_TIMER_ACTIVE=1 || true
   systemctl is-active --quiet caddy 2>/dev/null && CADDY_WAS_ACTIVE=1 || true
   if [ -e /usr/local/sbin/voxywatch-license ] || [ -L /usr/local/sbin/voxywatch-license ]; then
     LICENSE_CLI_LINK_WAS_PRESENT=1
@@ -1203,6 +1234,9 @@ if [ "$UPDATE_MODE" = "1" ] && [ -d "$INSTALL_DIR" ] && [ -f "$CONF_FILE" ]; the
     etc/systemd/system/voxywatch-apply-web-access.service \
     etc/systemd/system/voxywatch-apply-transcript-storage.service \
     etc/systemd/system/voxywatch-node.service \
+    etc/systemd/system/voxywatch-storage-observer.service \
+    etc/systemd/system/voxywatch-storage-observer.timer \
+    etc/voxywatch-storage \
     etc/sysctl.d/99-voxywatch.conf \
     usr/local/sbin/voxywatch-license \
     usr/local/sbin/voxywatch-ai-key; do
@@ -1230,6 +1264,17 @@ if [ "$UPDATE_MODE" = "1" ] && [ -d "$INSTALL_DIR" ] && [ -f "$CONF_FILE" ]; the
   ROLLBACK_READY=1
   trap rollback_unexpected ERR
   ok "Pre-update rollback snapshot ready (${PREVIOUS_VERSION:-unknown})"
+fi
+
+# Before either Debian or RPM provisioning can start/restart the data service, pause
+# native compression and wait boundedly. Never cold-start a stopped old cluster
+# with its unguarded scheduler. No PG configuration is changed by this preflight.
+STORAGE_QUIESCED=0
+if [ "$UPDATE_MODE" = "1" ]; then
+  [ -n "${ROLLBACK_DIR:-}" ] || err "Storage preflight requires the existing update rollback snapshot"
+  python3 "${EXTRACTED}/storage-headroom-install.py" quiesce --psql "$PG_PSQL" --socket "$PG_SOCKET_DIR" --port "$PG_PORT" --database "$DB_NAME" --receipt "${ROLLBACK_DIR}/storage-policy.json" \
+    || err "Storage preflight failed; native compression could not be safely quiesced"
+  STORAGE_QUIESCED=1
 fi
 
 # ── Stop existing services (ignore errors if not installed yet) ───────────────
@@ -1436,6 +1481,8 @@ mv -f "${INSTALL_DIR}/voxywatch-go-core.new" "${INSTALL_DIR}/voxywatch-go-core"
 install -o root -g voxywatch -m 640 "${EXTRACTED}/schema.sql"         "${INSTALL_DIR}/schema.sql" 2>/dev/null || true
 install -o root -g voxywatch -m 640 "${EXTRACTED}/repair-ownership.sql" "${INSTALL_DIR}/repair-ownership.sql" 2>/dev/null || true
 install -o root -g voxywatch -m 750 "${EXTRACTED}/migrate.sh"         "${INSTALL_DIR}/migrate.sh" 2>/dev/null || true
+install -o root -g root -m 755 "${EXTRACTED}/storage-headroom-observer.py" "${INSTALL_DIR}/storage-headroom-observer.py"
+install -o root -g root -m 755 "${EXTRACTED}/storage-headroom-install.py" "${INSTALL_DIR}/storage-headroom-install.py"
 install -d -o root -g voxywatch -m 750 "${INSTALL_DIR}/migrations"
 for migration in "${EXTRACTED}"/migrations/*.sql; do
   [ -e "$migration" ] || continue
@@ -1781,6 +1828,9 @@ sudo -u "${SERVICE_USER}" env VW_MIGRATIONS_DIR="${INSTALL_DIR}/migrations" VW_P
     "${INSTALL_DIR}/migrate.sh" \
     -h "${PG_SOCKET_DIR}" -p "${PG_PORT}" -d "${DB_NAME}" \
   || err "Could not apply versioned database migrations"
+python3 "${INSTALL_DIR}/storage-headroom-install.py" install --psql "$PG_PSQL" --socket "$PG_SOCKET_DIR" --port "$PG_PORT" --database "$DB_NAME" \
+  --media "$DATA_DIR" --install-dir "$INSTALL_DIR" --service "$PG_SERVICE" --group "$(id -gn "$SERVICE_USER")" \
+  || err "Storage observer installation failed; guarded compression remains deferred"
 ok "Local data service ready"
 
 # ── Kernel network tuning (v2.0.5) ────────────────────────────────────────────

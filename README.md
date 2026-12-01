@@ -8,7 +8,7 @@
 
 ## Install and verify your first call
 
-Start with the [six-step installation guide](INITIAL_SETUP_CHANNELS.md): check the server, choose capture, install, configure, verify a test call and prepare for daily operation.
+Start with the [six-step installation guide](https://github.com/VoxyWatch/publish/blob/main/INITIAL_SETUP_CHANNELS.md): check the server, choose capture, install, configure, verify a test call and prepare for daily operation.
 Open the HTTPS address printed by the installer. See [HTTPS configuration](HTTPS_CONFIGURATION.md) for hostname and certificate trust.
 
 **Initial credentials:** `admin` / `voxywatch` on fresh installations. Change the password at first sign-in. Updates preserve existing accounts and passwords. Restrict portal access to your management network.

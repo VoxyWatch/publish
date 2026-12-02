@@ -1,6 +1,6 @@
 # VoxyWatch feature summary
 
-Features shipped as of v5.0.2.
+Features shipped as of v5.0.3.
 
 VoxyWatch provides a self-hosted operational workspace for voice networks:
 

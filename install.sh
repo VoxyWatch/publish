@@ -1045,6 +1045,12 @@ printf '%s\n' "$INIT_TARGET" | "${EXTRACTED}/voxywatch-portal" --installed-initi
   || _init_resume=$?
 if [ "$_init_resume" = 5 ]; then
   V5_INITIALIZATION_REQUIRED=0
+elif [ "$_init_resume" = 6 ]; then
+  # La autorización está ligada al proceso actual. Resolverla antes de detenerlo.
+  [ "${RESUME_INITIALIZATION:-0}" = 1 ] || err "Pending authorization requires explicit --resume-initialization with the same pins"
+  "${EXTRACTED}/voxywatch-portal" --installed-initialization-run \
+    || err "Initialization remains unconfirmed. Original runtime retained"
+  V5_INITIALIZATION_REQUIRED=0
 elif [ "$_init_resume" = 3 ]; then
   INIT_PRIOR=null
   if [ "$UPDATE_MODE" = 1 ]; then

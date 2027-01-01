@@ -150,7 +150,7 @@ initial-setup settings only; it is not a complete server backup and omits secret
 After updating, check the installed version, access and another test call.
 
 For help, email [support@voxywatch.com](mailto:support@voxywatch.com) or use
-[WhatsApp](https://wa.me/525592217665). Include installed version, Linux/architecture,
+[WhatsApp](https://wa.me/13472337098). Include installed version, Linux/architecture,
 capture method, exact symptom, expected result, time/time zone and a redacted
 screenshot or relevant log excerpt using `sudo voxywatch logs --help`.
 Never include passwords, API tokens, private keys, raw customer audio or transcripts.

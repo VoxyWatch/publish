@@ -49,5 +49,5 @@ AI, MCP, recording and transcription require administrator configuration and per
 **ES:** Los mismos comandos envían solicitudes administrativas al portal local ([CLI](CLI_REFERENCE.md#cluster-local)). Sin controlador de medios responde "no disponible"; `reconciling`/`unknown` no es activación. No hay reintentos ni cancelación automática.
 
 Support: [support@voxywatch.com](mailto:support@voxywatch.com) ·
-[WhatsApp +52 55 9221 7665](https://wa.me/525592217665) ·
+[WhatsApp +1 (347) 233-7098](https://wa.me/13472337098) ·
 [Plans and trial licenses](https://voxywatch.com/pricing/)

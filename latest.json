@@ -1,15 +1,15 @@
 {
-  "version": "5.1.18",
+  "version": "5.1.19",
   "release_date": "2027-01-01",
   "linux_x64": {
-    "url": "https://github.com/VoxyWatch/publish/releases/download/v5.1.18/voxywatch-v5.1.18-linux-x64.tar.gz",
-    "sha256": "8c651bd417a614f997bf4778056294e9e3ea99bbe6a7c16a15d7a464ce6dc587",
-    "signature": "https://github.com/VoxyWatch/publish/releases/download/v5.1.18/voxywatch-v5.1.18-linux-x64.tar.gz.asc"
+    "url": "https://github.com/VoxyWatch/publish/releases/download/v5.1.19/voxywatch-v5.1.19-linux-x64.tar.gz",
+    "sha256": "be4baa5be369a046ad7cad30e5d90acc4296dd88763c42b83f6d0b48f3496467",
+    "signature": "https://github.com/VoxyWatch/publish/releases/download/v5.1.19/voxywatch-v5.1.19-linux-x64.tar.gz.asc"
   },
   "linux_arm64": {
-    "url": "https://github.com/VoxyWatch/publish/releases/download/v5.1.18/voxywatch-v5.1.18-linux-arm64.tar.gz",
-    "sha256": "494475745830bf11e92202a667c8dc3878571795db2414e3c4d2ea434d0bc229",
-    "signature": "https://github.com/VoxyWatch/publish/releases/download/v5.1.18/voxywatch-v5.1.18-linux-arm64.tar.gz.asc"
+    "url": "https://github.com/VoxyWatch/publish/releases/download/v5.1.19/voxywatch-v5.1.19-linux-arm64.tar.gz",
+    "sha256": "8290ad88290af4615631dfe90df6a2d887827e5bb30945de9dfa1e6926fb010d",
+    "signature": "https://github.com/VoxyWatch/publish/releases/download/v5.1.19/voxywatch-v5.1.19-linux-arm64.tar.gz.asc"
   },
   "min_upgrade_from": "1.0.0"
 }

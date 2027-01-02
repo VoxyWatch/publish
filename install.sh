@@ -2570,6 +2570,7 @@ if [ "$MIRROR_RESTORE_ACTIVE" = "1" ]; then
 fi
 _activate_managed_https() {
   [ "$HTTPS_MODE" != "legacy" ] || return 0
+  local remaining=0 state
   systemctl enable caddy >/dev/null 2>&1 || err "Caddy could not be enabled"
   # A normal signed application update deliberately preserves the already
   # validated Caddyfile. Reloading it anyway creates a needless failure point:
@@ -2577,12 +2578,23 @@ _activate_managed_https() {
   # healthy application update even though HTTPS is serving normally. Reload
   # only when this run changed the managed proxy configuration, or when Caddy
   # is not already active and must be started.
-  if [ "$CADDY_CONFIG_CHANGED" = "1" ] || ! systemctl is-active --quiet caddy; then
+  if [ "$CADDY_CONFIG_CHANGED" = "1" ] || ! systemctl is-active --quiet caddy 2>/dev/null; then
     systemctl reload-or-restart caddy >/dev/null 2>&1 || err "Caddy could not load managed HTTPS"
+    remaining=5
   else
     ok "caddy already active; managed HTTPS configuration preserved"
   fi
-  systemctl is-active --quiet caddy || err "Caddy HTTPS service is not active"
+  # Only a successful reload can justify waiting. Probe again after each
+  # one-second interval, including the last, without repeating the mutation.
+  until systemctl is-active --quiet caddy 2>/dev/null; do
+    [ "$remaining" -gt 0 ] || err "Caddy HTTPS service is not active"
+    state=$(systemctl show caddy --property=ActiveState --value 2>/dev/null) || err "Caddy HTTPS service is not active"
+    case "$state" in
+      activating|reloading) sleep 1 ;;
+      *) err "Caddy HTTPS service is not active" ;;
+    esac
+    remaining=$((remaining - 1))
+  done
   ok "caddy active (${HTTPS_MODE} HTTPS)"
 }
 
